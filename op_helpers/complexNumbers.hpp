@@ -62,10 +62,10 @@ public:
         return *this;
     }
 
-    complex& operator/=(const complexNumber<T>& z) {
+    complexNumber<T>& operator/=(const complexNumber<T>& z) {
         T d = z.norm();
         T nx = (this->x * z.re() + this->y * z.im()) / d;
-        this->y = (this->x * z.im() - this->y * z.re()) / d;
+        this->y = (this->y * z.re() - this->x * z.im()) / d;
         this->x = nx;
         return *this;
     }

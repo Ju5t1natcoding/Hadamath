@@ -2,6 +2,8 @@
 #include "utilities/keyboard.hpp"
 #include "op_helpers/complexNumbers.hpp"
 #include "op_helpers/matrix.hpp"
+#include "ui/animations.hpp"
+#include "ui/terminal.hpp"
 #include <cstdint>
 #include <iostream>
 #include <string>
@@ -9,6 +11,7 @@
 #include <array>
 #include <variant>
 #include <string_view> ///only "looks" at the string without memorising it
+#include <deque>
 
 enum class Op {
     ///real
@@ -63,9 +66,12 @@ enum class Kind {
     INF, PREF, POST, FUNC
 };
 
-enum Modes : uint8_t { REAL = 1, BITS = 2, QUANT = 4 };
+enum Modes : uint8_t {
+    REAL = 1, BITS = 2, QUANT = 4
+};
 
 struct OpInfo {
+    Op op;
     const char* name;
     Kind kind;
     int32_t prec; ///precedency - only for INF/PREF/POST
@@ -75,39 +81,50 @@ struct OpInfo {
 };
 
 constexpr OpInfo OPS[] = {
-    {"+", Kind::INF, 10, false, 2, REAL | QUANT},
-    {"-", Kind::INF, 10, false, 2, REAL},
-    {"*", Kind::INF, 20, false, 2, REAL},
-    {"/", Kind::INF, 20, false, 2, REAL},
-    {"%", Kind::INF, 20, false, 2, REAL},
-    {"^", Kind::INF, 30, true, 2, REAL},
-    {"!", Kind::POST, 40, false, 1, REAL},
-    {"sqrt", Kind::FUNC, 0, false, 1, REAL},
-    {"log", Kind::FUNC, 0, false, 2, REAL},
-    {"ln", Kind::FUNC, 0, false, 1, REAL},
-    {"exp", Kind::FUNC, 0, false, 1, REAL},
-    {"abs", Kind::FUNC, 0, false, 1, REAL},
-    {"sin", Kind::FUNC, 0, false, 1, REAL},
-    {"cos", Kind::FUNC, 0, false, 1, REAL},
-    {"tan", Kind::FUNC, 0, false, 1, REAL},
-    {"&", Kind::INF, 30, false, 2, BITS},
-    {"|", Kind::INF, 10, false, 2, BITS},
-    {"^", Kind::INF, 20, false, 2, BITS},
-    {"<<", Kind::INF, 40, false, 2, BITS},
-    {">>", Kind::INF, 40, false, 2, BITS},
-    {"~", Kind::PREF, 50, true, 1, BITS},
-    {"RX", Kind::FUNC, 0, false, 1, QUANT},
-    {"RY", Kind::FUNC, 0, false, 1, QUANT},
-    {"RZ", Kind::FUNC, 0, false, 1, QUANT},
-    {"P", Kind::FUNC, 0, false, 1, QUANT},
-    {"tensor", Kind::FUNC, 0, false, 2, QUANT},
-    {"'", Kind::POST, 40, false, 1, QUANT},
-    {"-", Kind::PREF, 25, true, 1, REAL},
-    {"+", Kind::PREF, 25, true, 1, REAL}
+    {Op::ADD, "+", Kind::INF, 10, false, 2, REAL | QUANT},
+    {Op::SUB, "-", Kind::INF, 10, false, 2, REAL},
+    {Op::MUL, "*", Kind::INF, 20, false, 2, REAL},
+    {Op::DIV, "/", Kind::INF, 20, false, 2, REAL},
+    {Op::MOD, "%", Kind::INF, 20, false, 2, REAL},
+    {Op::POW, "^", Kind::INF, 30, true, 2, REAL},
+    {Op::FACT, "!", Kind::POST, 40, false, 1, REAL},
+    {Op::SQRT, "sqrt", Kind::FUNC, 0, false, 1, REAL},
+    {Op::LOG, "log", Kind::FUNC, 0, false, 2, REAL},
+    {Op::LN, "ln", Kind::FUNC, 0, false, 1, REAL},
+    {Op::EXP, "exp", Kind::FUNC, 0, false, 1, REAL},
+    {Op::ABS, "abs", Kind::FUNC, 0, false, 1, REAL},
+    {Op::SIN, "sin", Kind::FUNC, 0, false, 1, REAL},
+    {Op::COS, "cos", Kind::FUNC, 0, false, 1, REAL},
+    {Op::TAN, "tan", Kind::FUNC, 0, false, 1, REAL},
+    {Op::AND, "&", Kind::INF, 30, false, 2, BITS},
+    {Op::OR, "|", Kind::INF, 10, false, 2, BITS},
+    {Op::XOR, "^", Kind::INF, 20, false, 2, BITS},
+    {Op::SHL, "<<", Kind::INF, 40, false, 2, BITS},
+    {Op::SHR, ">>", Kind::INF, 40, false, 2, BITS},
+    {Op::NOT, "~", Kind::PREF, 50, true, 1, BITS},
+    {Op::RX, "RX", Kind::FUNC, 0, false, 1, QUANT},
+    {Op::RY, "RY", Kind::FUNC, 0, false, 1, QUANT},
+    {Op::RZ, "RZ", Kind::FUNC, 0, false, 1, QUANT},
+    {Op::P, "P", Kind::FUNC, 0, false, 1, QUANT},
+    {Op::TENSOR, "tensor", Kind::FUNC, 0, false, 2, QUANT},
+    {Op::DAG, "'", Kind::POST, 40, false, 1, QUANT},
+    {Op::NEG, "-", Kind::PREF, 25, true, 1, REAL},
+    {Op::POS, "+", Kind::PREF, 25, true, 1, REAL}
 };
+
+constexpr bool opsInOrder() {
+    for (size_t i = 0; i < std::size(OPS); ++i) {
+        if (static_cast<size_t>(OPS[i].op) != i) {
+            return false;
+        }
+    }
+
+    return true;
+}
 
 ///assert to verify if the table is syncronised with the enum class or not
 static_assert(std::size(OPS) == static_cast<size_t>(Op::COUNT), "OPS is not syncronized with Op");
+static_assert(opsInOrder(), "OPS order != Op order");
 
 inline const OpInfo* info(Op o) {
     return &OPS[static_cast<size_t>(o)];
@@ -118,6 +135,12 @@ struct Node {
     Value v;
     Node *l = nullptr, *r = nullptr;
 };
+
+using NodeArena = std::deque<Node>;
+
+Node* make(NodeArena& arena) {
+    return &arena.emplace_back();
+}
 
 struct TreeBuilder {
     Node *root = nullptr;
@@ -159,63 +182,41 @@ struct TreeBuilder {
     }
 };
 
-void runMode(uint8_t m) {
+void runMode(uint8_t mode) {
     std::string s;
     ///placeholder
 }
 
-const std::array<std::string_view, 3> opts = {"1. real", "2. bits", "3. qubits"};
-
-int main() {
-    auto are_you_sure = []() -> void {
-        int8_t selected = 0;
-
-        while (true) {
-            clearScreen();
-            std::cout << "Do you want to exit the app?";
-
-            for (int8_t i = 0; i < 2; ++i) {
-                std::cout << (selected == i ? "  > " : "    ") << (!i ? "No\n" : "Yes\n");
-            }
-
-            std::cout.flush();
-            Keyboard::Key answer = Keyboard::readKey();
-
-            switch (answer) {
-                case Keyboard::Key::UP:
-                    selected = (selected + 1) % 2;
-                    break;
-                case Keyboard::Key::ENTER:
-                    if (!selected) {
-                         exit(0);
-                    }
-
-                    return;
-                case Keyboard::Key::ESC:
-                    return;
-                default:
-                     break;
-            }
-        }
-    };
-
+bool are_you_sure() {
     int8_t selected = 0;
 
     while (true) {
-        clearScreen();
-        std::cout << "Welcome to Hadamath, an interpreter in 3 modes! Choose in whichever you would like to work:\n\n";
+        drawFrame(std::string("Do you want to exit this app?\n\n") + (!selected ? "  > No\n    Yes\n" : "    No\n  > Yes\n"));
 
-        for (int8_t i = 0; i < 3; ++i) {
-            std::cout << (selected == i ? "  > " : "    ") << opts[i] << "\n";
+        switch (Keyboard::readKey()) {
+            case Keyboard::Key::UP:
+            case Keyboard::Key::DOWN:
+                selected ^= 1;
+                break;
+             case Keyboard::Key::ENTER:
+                return selected;
+            case Keyboard::Key::ESC:
+                return false;
+            default:
+                break;
         }
+    }
+}
 
-        std::cout << "\n\nNavigation guide:\n";
-        ///placeholder on guide
+uint8_t menu() {
+    Keyboard::RawMode raw;
+    AltScreen screen;
+    int8_t selected;
 
-        std::cout.flush();
-        Keyboard::Key key = Keyboard::readKey();
+    for (uint32_t tick = 0;; ++tick) {
+        drawFrame(titleFrame(tick) + menuFrame(selected, tick) + "\n\nNavigation guide:\n[placeholder]");
 
-        switch (key) {
+        switch (Keyboard::readKey(33)) { ///~30fps
             case Keyboard::Key::UP:
                 selected = (selected + 2) % 3;
                 break;
@@ -223,25 +224,28 @@ int main() {
                 selected = (selected + 1) % 3;
                 break;
             case Keyboard::Key::ENTER:
-                runMode(1 << selected);
-                break;
+                return static_cast<uint8_t>(1 << selected);
             case Keyboard::Key::NUM_1:
-                runMode(REAL);
-                break;
+                return REAL;
             case Keyboard::Key::NUM_2:
-                runMode(BITS);
-                break;
+                return BITS;
             case Keyboard::Key::NUM_3:
-                runMode(QUANT);
-                break;
-            case Keyboard::Key::C:
-                clearScreen();
-                break;
+                return QUANT;
             case Keyboard::Key::ESC:
-                are_you_sure();
+                if (are_you_sure()) {
+                    return 0;
+                }
+
                 break;
             default:
                 break;
         }
+    }
+}
+
+int main() {
+    enableANSI();
+    for (uint8_t mode = menu(); mode; mode = menu()) {
+        runMode(mode);
     }
 }
